@@ -25,6 +25,37 @@ const selected = options.filter(option => profiles.includes(option));
 if (selected.length > 1) throw new Error('Select one Windows test profile');
 const profile = selected[0];
 
+// Fork-only evidence. Exercise the original PR checkout on the native Node 22 runner.
+if (profile === '--controlled' && !options.includes('--list')) {
+  assert.equal(process.platform, 'win32');
+  assert.match(process.versions.node, /^22[.]/);
+  const pin = '6656c62dc10ca59b4a747b0d48b2cdb3be7d4e20';
+  const scratch = fs.mkdtempSync(path.join(repoRoot, 'node_modules', '.archify-output-recovery-'));
+  const source = path.join(scratch, 'source');
+  const runGit = args => {
+    const result = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', windowsHide: true, timeout: 180_000 });
+    assert.equal(result.status, 0, commandFailure('Git evidence checkout', result));
+    return result.stdout.trim();
+  };
+  runGit(['fetch', '--no-tags', '--depth=1', 'origin', pin]);
+  runGit(['worktree', 'add', '--quiet', '--detach', source, pin]);
+  try {
+    const tested = runGit(['-C', source, 'rev-parse', 'HEAD']);
+    assert.equal(tested, pin);
+    console.log('Native output-recovery evidence: ' + tested + ' ' + process.platform + ' Node ' + process.versions.node);
+    const tests = spawnSync(process.execPath, ['--test', '--test-concurrency=1',
+      'archify/modules/code-analysis/test/output-recovery.test.mjs'], {
+      cwd: source, timeout: 180_000, stdio: 'inherit', windowsHide: true,
+    });
+    assert.equal(tests.status, 0, commandFailure('Native output-recovery evidence', tests));
+  } finally {
+    assert.equal(path.dirname(source), scratch);
+    runGit(['worktree', 'remove', '--force', '--', source]);
+    fs.rmdirSync(scratch);
+  }
+}
+
+
 function commandFailure(label, result) {
   return [
     `${label} exited ${result.status ?? 'without a status'}`,
